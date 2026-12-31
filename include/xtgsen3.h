@@ -1,0 +1,8 @@
+#pragma once
+
+#include <complex>
+
+void stgsen3(const int ijob, const bool wantq, const bool wantz, const int *select, const int n, float *A, const int ldA, float *B, const int ldB, float *alphar, float *alphai, float *beta, float *Q, const int ldQ, float *Z, const int ldZ, int *m, float *pl, float *pr, float *dif, float *work, const int lwork, int *iwork, const int liwork, int *info);
+void dtgsen3(const int ijob, const bool wantq, const bool wantz, const int *select, const int n, double *A, const int ldA, double *B, const int ldB, double *alphar, double *alphai, double *beta, double *Q, const int ldQ, double *Z, const int ldZ, int *m, double *pl, double *pr, double *dif, double *work, const int lwork, int *iwork, const int liwork, int *info);
+void ctgsen3(const int ijob, const bool wantq, const bool wantz, const int *select, const int n, std::complex<float> *A, const int ldA, std::complex<float> *B, const int ldB, std::complex<float> *alpha, std::complex<float> *beta, std::complex<float> *Q, const int ldQ, std::complex<float> *Z, const int ldZ, int *m, float *pl, float *pr, float *dif, std::complex<float> *work, const int lwork, int *iwork, const int liwork, int *info);
+void ztgsen3(const int ijob, const bool wantq, const bool wantz, const int *select, const int n, std::complex<double> *A, const int ldA, std::complex<double> *B, const int ldB, std::complex<double> *alpha, std::complex<double> *beta, std::complex<double> *Q, const int ldQ, std::complex<double> *Z, const int ldZ, int *m, double *pl, double *pr, double *dif, std::complex<double> *work, const int lwork, int *iwork, const int liwork, int *info);
