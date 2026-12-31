@@ -2,7 +2,11 @@
 #include "xggev4.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 
 // void dtgevc3(char side, char howmny, const int *select, int n, const double *S, int lds, const double *P, int ldp, const double *alphar, const double *alphai, const double *beta, double *VL, int ldvl, double *VR, int ldvr, int mm, int *m, double *work, int lwork, int *info);
 // void stgevc3(char side, char howmny, const int *select, int n, const float *S, int lds, const float *P, int ldp, const float *alphar, const float *alphai, const float *beta, RP(float) VL, int ldvl, RP(float) VR, int ldvr, int mm, int *m, RP(float) work, int lwork, int *info);
@@ -24,6 +28,7 @@ extern "C" {
     void dgeqp3_(const int32_t *m, const int32_t *n, double *A, const int32_t *lda, int32_t *JPVT, double *tau, double *work, const int32_t *lwork, int32_t *info);
     void dlapmr_(const int32_t *forwrd, const int32_t *m, const int32_t *n, double *X, const int32_t *ldx, int32_t *K);
     void dggbal_(const char *job, const int *n, double *A, const int *ldA, double *B, const int *ldB, int *ilo, int *ihi, double *lscale, double *rscale, double *work, int *info);
+    void dlascl_(const char *type, const int *kl, const int *ku, const double *cfrom, const double *cto, const int *m, const int *n, double *A, const int *lda, int *info);
     void dlaqz0_(const char *wants, const char *wantq, const char *wantz, const int *n, const int *ilo, const int *ihi, double *A, const int *lda, double *B, const int *ldb, double *alphar, double *alphai, double *beta, double *Q, const int *ldq, double *Z, const int *ldz, double *work, const int *lwork, const int *rec, int *info);
 }
 
@@ -51,6 +56,11 @@ void dlaqz0(const char *job, const char *compq, const char *compz, const int n, 
 void dggbal(const char *job, const int n, double *A, const int ldA, double *B, const int ldB, int *ilo, int *ihi, double *lscale, double *rscale, double *work, int *info)
 {
     dggbal_(job, &n, A, &ldA, B, &ldB, ilo, ihi, lscale, rscale, work, info);
+}
+
+void dlascl(const char *type, const int kl, const int ku, const double cfrom, const double cto, const int m, const int n, double *A, const int lda, int *info)
+{
+    dlascl_(type, &kl, &ku, &cfrom, &cto, &m, &n, A, &lda, info);
 }
 
 void dorgqr(const int m, const int n, const int k, double *A, const int lda, const double *tau, double *work, const int lwork, int *info)
@@ -306,21 +316,37 @@ void dggprp(const bool wantq, const bool wantz, const int n, double *A, const in
     int ierr, workneeded;
     ptrdiff_t i, j;
 
+    *info = 0;
     workneeded = 0;
-    dgeqp3(n, n, B, ldB, jpvt, NULL, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dormqr("R", "N", n, n, n, B, ldB, NULL, A, ldA, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dorgqr(n, n, n, Z, ldZ, NULL, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)*dummy);
+    if (n > 0) {
+        dgeqp3(n, n, B, ldB, jpvt, NULL, dummy, -1, &ierr);
+        workneeded = std::max(workneeded, (int)*dummy);
+        dormqr("R", "N", n, n, n, B, ldB, NULL, A, ldA, dummy, -1, &ierr);
+        workneeded = std::max(workneeded, (int)*dummy);
+        if (wantz) {
+            dorgqr(n, n, n, Z, ldZ, NULL, dummy, -1, &ierr);
+            workneeded = std::max(workneeded, (int)*dummy);
+        }
+        workneeded += n;
+    }
+    workneeded = std::max(workneeded, 2);
     if (lwork == -1) {
         *info = 0;
         *work = workneeded;
         return;
     }
+    if (lwork < workneeded) {
+        *info = -13;
+        return;
+    }
+    if (n == 0) {
+        work[0] = 0.0;
+        work[1] = 0.0;
+        return;
+    }
 
     normb = dlange("F", n, n, B, ldB, work);
-    tol = std::max(1.2 * n, normb) * std::numeric_limits<double>::epsilon();
+    tol = normb * std::numeric_limits<double>::epsilon();
 
     // B = B^T
     dlatrn(n, B, ldB);
@@ -331,6 +357,10 @@ void dggprp(const bool wantq, const bool wantz, const int n, double *A, const in
     // RRQR(B)
     memset(jpvt, 0, sizeof(int) * n);
     dgeqp3(n, n, B, ldB, jpvt, work, &work[n], lwork - n, &ierr);
+    if (ierr != 0) {
+        *info = ierr;
+        return;
+    }
 
     // A = A[::-1]
     dlarev("R", n, A, ldA);
@@ -338,6 +368,10 @@ void dggprp(const bool wantq, const bool wantz, const int n, double *A, const in
     dlapmr(1, n, n, A, ldA, jpvt);
     // A = AQ
     dormqr("R", "N", n, n, n, B, ldB, work, A, ldA, &work[n], lwork - n, &ierr);
+    if (ierr != 0) {
+        *info = ierr;
+        return;
+    }
     if (wantq) {
         // initialize Q = J P J
         for (i = 0; i < n; i++) {
@@ -358,6 +392,10 @@ void dggprp(const bool wantq, const bool wantz, const int n, double *A, const in
             }
         }
         dorgqr(n, n, n, Z, ldZ, work, &work[n], lwork - n, &ierr);
+        if (ierr != 0) {
+            *info = ierr;
+            return;
+        }
         dlarev("C", n, Z, ldZ);
     }
     // A = A[::-1][:, ::-1]
@@ -377,6 +415,7 @@ void dggprp(const bool wantq, const bool wantz, const int n, double *A, const in
 // HT reduction of subsystem using Steel et al method
 void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int ilo, const int ihi, double *A, const ptrdiff_t ldA, double *B, const ptrdiff_t ldB, double *Q, const ptrdiff_t ldQ, double *Z, const ptrdiff_t ldZ, double *work, int lwork, int *info)
 {
+    constexpr int max_iters = 50;
     int workneeded, ierr;
     double dummy[1];
     double norma, tol, tmp, norm;
@@ -385,41 +424,49 @@ void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int i
     ptrdiff_t i, j;
     ptrdiff_t k, col_len;
     const double eps = std::numeric_limits<double>::epsilon();
+    const int n_int = (int)n;
+    const int ld_query = std::max(1, n_int);
+
+    *info = 0;
 
     if (*compq == 'I') {
-        jobq = 1;
+        jobq = COMP_INIT;
     }
     else if (*compq == 'V') {
-        jobq = 2;
+        jobq = COMP_UPDATE;
     }
     else {
-        jobq = 0;
+        jobq = COMP_NONE;
     }
 
     if (*compz == 'I') {
-        jobz = 1;
+        jobz = COMP_INIT;
     }
     else if (*compz == 'V') {
-        jobz = 2;
+        jobz = COMP_UPDATE;
     }
     else {
-        jobz = 0;
+        jobz = COMP_NONE;
     }
 
-    // arg checks here
+    // workspace for iterative portion
+    workneeded = 2 * (n_int + 1);
+    if (n > 0) {
+        dgehrd(n_int, 1, n_int, NULL, ld_query, NULL, dummy, -1, &ierr);
+        workneeded = std::max(workneeded, (int)(*dummy));
+        dormhr("L", "T", n_int, n_int, 1, n_int, NULL, ld_query, NULL, NULL, ld_query, dummy, -1, &ierr);
+        workneeded = std::max(workneeded, (int)(*dummy));
+        if (jobq != COMP_NONE) {
+            dormhr("R", "N", n_int, n_int, 1, n_int, NULL, ld_query, NULL, NULL, ld_query, dummy, -1, &ierr);
+            workneeded = std::max(workneeded, (int)(*dummy));
+        }
 
-    // workpace for iterative portion
-    workneeded = 2 * (n + 1);
-    dgehrd(n, 1, n, NULL, ldA, NULL, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)(*dummy));
-    dormhr("L", "T", n, n, 1, n, NULL, ldA, NULL, NULL, n, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)(*dummy));
-
-    dgerqf(n, n, NULL, n, NULL, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)(*dummy));
-    dormrq("R", "T", n, n, n, NULL, n, NULL, NULL, n, dummy, -1, &ierr);
-    workneeded = std::max(workneeded, (int)(*dummy));
-    workneeded += n * (n + 1);
+        dgerqf(n_int, n_int, NULL, ld_query, NULL, dummy, -1, &ierr);
+        workneeded = std::max(workneeded, (int)(*dummy));
+        dormrq("R", "T", n_int, n_int, n_int, NULL, ld_query, NULL, NULL, ld_query, dummy, -1, &ierr);
+        workneeded = std::max(workneeded, (int)(*dummy));
+        workneeded += n_int * (n_int + 1);
+    }
 
     if (lwork == -1) {
         *work = workneeded;
@@ -427,12 +474,16 @@ void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int i
         return;
     }
 
-    assert(lwork >= workneeded);
+    if (lwork < workneeded) {
+        *info = -15;
+        return;
+    }
+
     X = work;
     work += n * n;
-    lwork -= n * n;
+    lwork -= (int)(n * n);
 
-    if (jobq == 1) {
+    if (jobq == COMP_INIT) {
         for (i = 0; i < n; i++) {
             for (j = 0; j < n; j++) {
                 tmp = (i == j) ? 1.0 : 0.0;
@@ -440,7 +491,7 @@ void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int i
             }
         }
     }
-    if (jobz == 1) {
+    if (jobz == COMP_INIT) {
         for (i = 0; i < n; i++) {
             for (j = 0; j < n; j++) {
                 tmp = (i == j) ? 1.0 : 0.0;
@@ -449,56 +500,83 @@ void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int i
         }
     }
 
-    norma = dlange("F", n, n, A, ldA, work);
-    // norma = 0.0;
-    // for (i = 0; i < n; i++) {
-    //     for (j = 0; j < n; j++) {
-    //         norma = std::max(norma, std::abs(A[i * ldA + j]));
-    //     }
-    // }
+    if (ihi - ilo <= 2) {
+        return;
+    }
+
+    norma = dlange("F", n_int, n_int, A, (int)ldA, work);
     tol = eps * norma;
     niter = 0;
     k = ilo;
-    while (k < n) {
+    while (k < ihi - 2) {
         niter++;
-        ncols = ihi - k;
-        // printf("%2d : %5ld/%5d : %5ld\n", niter, k, ncols, n);
-        // fmt::println("{:2d} : {:5d}/{:5d} : {:5d}", niter, k, ncols, n);
-        // copy A into X
-        for (size_t i = k, ii = 0; i < (size_t)n; i++, ii++) {
-            for (size_t j = k, jj = 0; j < (size_t)n; j++, jj++) {
-                X[ii * ncols + jj] = A[i * ldA + j];
+        ncols = ihi - (int)k;
+        // copy A[k:ihi, k:ihi] into X
+        for (ptrdiff_t ci = k, ii = 0; ci < ihi; ci++, ii++) {
+            for (ptrdiff_t cj = k, jj = 0; cj < ihi; cj++, jj++) {
+                X[ii * ncols + jj] = A[ci * ldA + cj];
             }
         }
-        dtrsm("R", "U", "N", "N", ncols, ncols, 1.0, &B[k * ldB + k], ldB, X, ncols);
+        dtrsm("R", "U", "N", "N", ncols, ncols, 1.0, &B[k * ldB + k], (int)ldB, X, ncols);
         // _, Qc = hessenberg(X, calc_q=True)
         dgehrd(ncols, 1, ncols, X, ncols, work, &work[ncols], lwork - ncols, &ierr);
-        // A[k:, k:] = Qc.T @ A[k:, k:]
-        dormhr("L", "T", ncols, ncols, 1, ncols, X, ncols, work, &A[k * ldA + k], ldA, &work[ncols], lwork - ncols, &ierr);
-        // B[k:, k:] = Qc.T @ B[k:, k:]
-        dormhr("L", "T", ncols, ncols, 1, ncols, X, ncols, work, &B[k * ldB + k], ldB, &work[ncols], lwork - ncols, &ierr);
-        if (jobq) {
-            dormhr("R", "N", n, ncols, 1, ncols, X, ncols, work, &Q[k * ldQ], ldQ, &work[ncols], lwork - ncols, &ierr);
+        if (ierr != 0) {
+            *info = ierr;
+            return;
         }
-        // B[k:, k:], Zc = rq(B[k:, k:])
-        dgerqf(ncols, ncols, &B[k * ldB + k], ldB, work, &work[ncols], lwork - ncols, &ierr);
-        // A[:, k:] = A[:, k:] @ Zc.T
-        dormrq("R", "T", ihi, ncols, ncols, &B[k * ldB + k], ldB, work, &A[k * ldA], ldA, &work[ncols], lwork - ncols, &ierr);
-        // B[:k, k:] = B[:k, k:] @ Zc.T
-        dormrq("R", "T", k, ncols, ncols, &B[k * ldB + k], ldB, work, &B[k * ldA], ldB, &work[ncols], lwork - ncols, &ierr);
-        if (jobz) {
-            dormrq("R", "T", n, ncols, ncols, &B[k * ldB + k], ldB, work, &Z[k * ldA], ldZ, &work[ncols], lwork - ncols, &ierr);
+        // A[k:ihi, k:ihi] = Qc.T @ A[k:ihi, k:ihi]
+        dormhr("L", "T", ncols, ncols, 1, ncols, X, ncols, work, &A[k * ldA + k], (int)ldA, &work[ncols], lwork - ncols, &ierr);
+        if (ierr != 0) {
+            *info = ierr;
+            return;
         }
-
-        for (i = 0; i < (n - 1); i++) {
-            memset(&B[i * ldB + i + 1], 0, (n - 1 - i) * sizeof(double));
+        // B[k:ihi, k:ihi] = Qc.T @ B[k:ihi, k:ihi]
+        dormhr("L", "T", ncols, ncols, 1, ncols, X, ncols, work, &B[k * ldB + k], (int)ldB, &work[ncols], lwork - ncols, &ierr);
+        if (ierr != 0) {
+            *info = ierr;
+            return;
         }
-
-        while (1) {
-            if (k >= n) {
-                break;
+        if (jobq != COMP_NONE) {
+            dormhr("R", "N", n_int, ncols, 1, ncols, X, ncols, work, &Q[k * ldQ], (int)ldQ, &work[ncols], lwork - ncols, &ierr);
+            if (ierr != 0) {
+                *info = ierr;
+                return;
             }
-            col_len = std::max(0l, n - 2 - k);
+        }
+        // B[k:ihi, k:ihi], Zc = rq(B[k:ihi, k:ihi])
+        dgerqf(ncols, ncols, &B[k * ldB + k], (int)ldB, work, &work[ncols], lwork - ncols, &ierr);
+        if (ierr != 0) {
+            *info = ierr;
+            return;
+        }
+        // A[:ihi, k:ihi] = A[:ihi, k:ihi] @ Zc.T
+        dormrq("R", "T", ihi, ncols, ncols, &B[k * ldB + k], (int)ldB, work, &A[k * ldA], (int)ldA, &work[ncols], lwork - ncols, &ierr);
+        if (ierr != 0) {
+            *info = ierr;
+            return;
+        }
+        // B[:k, k:ihi] = B[:k, k:ihi] @ Zc.T
+        if (k > 0) {
+            dormrq("R", "T", (int)k, ncols, ncols, &B[k * ldB + k], (int)ldB, work, &B[k * ldB], (int)ldB, &work[ncols], lwork - ncols, &ierr);
+            if (ierr != 0) {
+                *info = ierr;
+                return;
+            }
+        }
+        if (jobz != COMP_NONE) {
+            dormrq("R", "T", n_int, ncols, ncols, &B[k * ldB + k], (int)ldB, work, &Z[k * ldZ], (int)ldZ, &work[ncols], lwork - ncols, &ierr);
+            if (ierr != 0) {
+                *info = ierr;
+                return;
+            }
+        }
+
+        for (i = k; i < ihi - 1; i++) {
+            memset(&B[i * ldB + i + 1], 0, (ihi - 1 - i) * sizeof(double));
+        }
+
+        while (k < ihi - 2) {
+            col_len = ihi - 2 - k;
             norm = 0.0;
             for (i = 0; i < col_len; i++) {
                 norm = std::max(norm, std::abs(A[k * ldA + k + 2 + i]));
@@ -509,8 +587,9 @@ void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int i
             memset(&A[k * ldA + k + 2], 0, col_len * sizeof(double));
             k++;
         }
-        if (niter == 50) {
-            break;
+        if (niter == max_iters && k < ihi - 2) {
+            *info = (int)k + 1;
+            return;
         }
     }
 }
@@ -518,34 +597,71 @@ void dgghd4(const char *compq, const char *compz, const ptrdiff_t n, const int i
 void dggdef(const bool compvl, const bool compvr, const ptrdiff_t n, const ptrdiff_t k, double *A, const ptrdiff_t ldA, double *B, const ptrdiff_t ldB, double *vl, const ptrdiff_t ldvl, double *vr, const ptrdiff_t ldvr, double *work, const int lwork, int *info)
 {
     ptrdiff_t i;
-    // QR portion
-    // Q, A[:, :k] = np.linalg.qr(A[:, :k], mode="complete")
-    dgeqrf(n, k, A, ldA, work, &work[k], lwork - k, info);
-    // A[:, k:] = Q.T @ A[:, k:]
-    dormqr("L", "T", n, n - k, k, A, ldA, work, &A[k * ldA], ldA, &work[n], lwork - n, info);
-    // B[:, k:] = Q.T @ B[:, k:]
-    dormqr("L", "T", n, n - k, k, A, ldA, work, &B[k * ldB], ldB, &work[n], lwork - n, info);
+    const int n_int = (int)n;
+    const int k_int = (int)k;
+    const int rem = n_int - k_int;
+
+    *info = 0;
+    if (k <= 0 || n <= 0) {
+        return;
+    }
+
+    // QR portion (unpivoted)
+    // Q, A[:, :k] = qr(A[:, :k], mode="complete")
+    dgeqrf(n_int, k_int, A, (int)ldA, work, &work[k], lwork - k_int, info);
+    if (*info != 0) {
+        return;
+    }
+    if (rem > 0) {
+        // A[:, k:] = Q.T @ A[:, k:]
+        dormqr("L", "T", n_int, rem, k_int, A, (int)ldA, work, &A[k * ldA], (int)ldA, &work[k], lwork - k_int, info);
+        if (*info != 0) {
+            return;
+        }
+        // B[:, k:] = Q.T @ B[:, k:]
+        dormqr("L", "T", n_int, rem, k_int, A, (int)ldA, work, &B[k * ldB], (int)ldB, &work[k], lwork - k_int, info);
+        if (*info != 0) {
+            return;
+        }
+    }
     if (compvl) {
         // Q = QA @ Q
-        dormqr("R", "N", n, n, k, A, ldA, work, vl, ldvl, &work[n], lwork - n, info);
+        dormqr("R", "N", n_int, n_int, k_int, A, (int)ldA, work, vl, (int)ldvl, &work[k], lwork - k_int, info);
+        if (*info != 0) {
+            return;
+        }
     }
 
-    // RQ portion
-    // B[k:, k:], Q = rq(B[k:, k:])
-    dgerqf(n - k, n - k, &B[k * ldB + k], ldB, work, &work[n - k], lwork - n + k, info);
-    // A[:, k:] = A[:, k:] @ Q.T
-    dormrq("R", "T", n, n - k, n - k, &B[k * ldB + k], ldB, work, &A[k * ldA], ldA, &work[n - k], lwork - n + k, info);
-    // B[:k, k:] = B[:k, k:] @ Q.T
-    dormrq("R", "T", k, n - k, n - k, &B[k * ldB + k], ldB, work, &B[k * ldB], ldB, &work[n - k], lwork - n + k, info);
-    if (compvr) {
-        // Z[:, k:] = Z[:, k:] @ QB.T
-        dormrq("R", "T", n, n - k, n - k, &B[k * ldB + k], ldB, work, &vr[k * ldvr], ldvr, &work[n - k], lwork - n + k, info);
+    // RQ portion (unpivoted)
+    if (rem > 0) {
+        // B[k:, k:], Q = rq(B[k:, k:])
+        dgerqf(rem, rem, &B[k * ldB + k], (int)ldB, work, &work[rem], lwork - rem, info);
+        if (*info != 0) {
+            return;
+        }
+        // A[:, k:] = A[:, k:] @ Q.T
+        dormrq("R", "T", n_int, rem, rem, &B[k * ldB + k], (int)ldB, work, &A[k * ldA], (int)ldA, &work[rem], lwork - rem, info);
+        if (*info != 0) {
+            return;
+        }
+        // B[:k, k:] = B[:k, k:] @ Q.T
+        dormrq("R", "T", k_int, rem, rem, &B[k * ldB + k], (int)ldB, work, &B[k * ldB], (int)ldB, &work[rem], lwork - rem, info);
+        if (*info != 0) {
+            return;
+        }
+        if (compvr) {
+            // Z[:, k:] = Z[:, k:] @ QB.T
+            dormrq("R", "T", n_int, rem, rem, &B[k * ldB + k], (int)ldB, work, &vr[k * ldvr], (int)ldvr, &work[rem], lwork - rem, info);
+            if (*info != 0) {
+                return;
+            }
+        }
     }
 
-    for (i = 0; i < k; i++) {
+    for (i = 0; i < std::min(k, n - 1); i++) {
         memset(&A[i * ldA + i + 1], 0, (n - i - 1) * sizeof(double));
     }
-    for (i = k; i < n; i++) {
+    for (i = k; i < n - 1; i++) {
         memset(&B[i * ldB + i + 1], 0, (n - i - 1) * sizeof(double));
     }
 }
@@ -553,13 +669,45 @@ void dggdef(const bool compvl, const bool compvr, const ptrdiff_t n, const ptrdi
 void dggev4(const char *jobvl, const char *jobvr, const int n, double *A, const int ldA, double *B, const int ldB, double *alphar, double *alphai, double *beta, double *vl, const int ldvl, double *vr, const int ldvr, double *work, const int lwork, int *jpvt, int *info)
 {
     int workneeded, ninfinite, in;
-    double dummy[1], tol, tmp;
+    double dummy[1], tol;
     bool compvl, compvr;
     char jobqz, jobvec;
-    ptrdiff_t i, j, k;
+    ptrdiff_t i, k;
+    const int ld_query = std::max(1, n);
 
-    compvl = *jobvl == 'V';
-    compvr = *jobvr == 'V';
+    *info = 0;
+    compvl = (*jobvl == 'V' || *jobvl == 'v');
+    compvr = (*jobvr == 'V' || *jobvr == 'v');
+
+    if (!compvl && *jobvl != 'N' && *jobvl != 'n') {
+        *info = -1;
+        return;
+    }
+    if (!compvr && *jobvr != 'N' && *jobvr != 'n') {
+        *info = -2;
+        return;
+    }
+    if (n < 0) {
+        *info = -3;
+        return;
+    }
+    if (ldA < ld_query) {
+        *info = -5;
+        return;
+    }
+    if (ldB < ld_query) {
+        *info = -7;
+        return;
+    }
+    if (ldvl < 1 || (compvl && ldvl < n)) {
+        *info = -12;
+        return;
+    }
+    if (ldvr < 1 || (compvr && ldvr < n)) {
+        *info = -14;
+        return;
+    }
+
     jobqz = (compvl || compvr) ? 'S' : 'E';
     if (compvl && compvr) {
         jobvec = 'B';
@@ -573,26 +721,29 @@ void dggev4(const char *jobvl, const char *jobvr, const int n, double *A, const 
     else {
         jobvec = 'N';
     }
-    // argument checks
 
     // workspace queries
-    workneeded = 0;
-    dggprp(compvl, compvr, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, dummy, -1, jpvt, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dgghd4(jobvl, jobvr, n, 1, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, dummy, -1, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dgeqrf(n, n, A, ldA, NULL, dummy, -1, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dormqr("L", "T", n, n, n, A, ldA, NULL, NULL, n, dummy, -1, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dgerqf(n, n, A, ldA, NULL, dummy, -1, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dormrq("L", "T", n, n, n, A, ldA, NULL, NULL, n, dummy, -1, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dlaqz0(&jobqz, jobvl, jobvr, n, 1, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, dummy, -1, 0, info);
-    workneeded = std::max(workneeded, (int)*dummy);
-    dtgevc3(jobvec, 'B', NULL, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, n, &in, dummy, -1, info);
-    workneeded = std::max(workneeded, (int)*dummy);
+    workneeded = 1;
+    if (n > 0) {
+        dggprp(compvl, compvr, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, dummy, -1, jpvt, info);
+        workneeded = std::max(workneeded, (int)*dummy);
+        dgghd4(compvl ? "V" : "N", compvr ? "V" : "N", n, 0, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, dummy, -1, info);
+        workneeded = std::max(workneeded, (int)*dummy);
+        dgeqrf(n, n, A, ldA, NULL, dummy, -1, info);
+        workneeded = std::max(workneeded, n + (int)*dummy);
+        dormqr("L", "T", n, n, n, A, ldA, NULL, NULL, ld_query, dummy, -1, info);
+        workneeded = std::max(workneeded, n + (int)*dummy);
+        dgerqf(n, n, A, ldA, NULL, dummy, -1, info);
+        workneeded = std::max(workneeded, n + (int)*dummy);
+        dormrq("R", "T", n, n, n, A, ldA, NULL, NULL, ld_query, dummy, -1, info);
+        workneeded = std::max(workneeded, n + (int)*dummy);
+        dlaqz0(&jobqz, compvl ? "V" : "N", compvr ? "V" : "N", n, 1, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, dummy, -1, 0, info);
+        workneeded = std::max(workneeded, (int)*dummy);
+        if (compvl || compvr) {
+            dtgevc3(jobvec, 'B', NULL, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, n, &in, dummy, -1, info);
+            workneeded = std::max(workneeded, (int)*dummy);
+        }
+    }
 
     if (lwork == -1) {
         *info = 0;
@@ -600,8 +751,54 @@ void dggev4(const char *jobvl, const char *jobvr, const int n, double *A, const 
         return;
     }
 
+    if (lwork < workneeded) {
+        *info = -16;
+        return;
+    }
+
+    if (n == 0) {
+        *info = 0;
+        *work = 0;
+        return;
+    }
+
+    // Step 0: Scale A and B if max element is outside [smlnum, bignum]
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double safmin = std::numeric_limits<double>::min();
+    const double smlnum = std::sqrt(safmin) / eps;
+    const double bignum = 1.0 / smlnum;
+
+    double anrm = dlange("M", n, n, A, ldA, work);
+    double anrmto = 1.0;
+    bool ilascl = false;
+    if ((anrm > 0.0 && anrm < smlnum) || anrm > bignum) {
+        ilascl = true;
+    }
+    if (ilascl) {
+        dlascl("G", 0, 0, anrm, anrmto, n, n, A, ldA, info);
+        if (*info != 0) {
+            return;
+        }
+    }
+
+    double bnrm = dlange("M", n, n, B, ldB, work);
+    double bnrmto = 1.0;
+    bool ilbscl = false;
+    if ((bnrm > 0.0 && bnrm < smlnum) || bnrm > bignum) {
+        ilbscl = true;
+    }
+    if (ilbscl) {
+        dlascl("G", 0, 0, bnrm, bnrmto, n, n, B, ldB, info);
+        if (*info != 0) {
+            return;
+        }
+    }
+
     // Step 1: Preprocessing
     dggprp(compvl, compvr, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, work, lwork, jpvt, info);
+    if (*info != 0) {
+        return;
+    }
     tol = work[1];
     ninfinite = 0;
     for (k = 0; k < n; k++) {
@@ -616,85 +813,60 @@ void dggev4(const char *jobvl, const char *jobvr, const int n, double *A, const 
     // Step 2: Deflation
     if (ninfinite) {
         dggdef(compvl, compvr, n, k, A, ldA, B, ldB, vl, ldvl, vr, ldvr, work, lwork, info);
+        if (*info != 0) {
+            return;
+        }
     }
 
-    // add small pertubation to B if needed
+    // add small perturbation to B if needed
     // sometimes a very small amount of infinite eigenvalues
     // can be revealed when B has some near zero singular values
     for (i = k; i < n; i++) {
         if (tol < std::abs(B[i * ldB + i])) {
-            break;
+            continue;
         }
         B[i * ldB + i] = tol;
     }
 
     // Step 3: Hessenberg-Triangular Reduction
-    dgghd4(jobvl, jobvr, n, k, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, work, lwork, info);
+    dgghd4(compvl ? "V" : "N", compvr ? "V" : "N", n, (int)k, n, A, ldA, B, ldB, vl, ldvl, vr, ldvr, work, lwork, info);
+    if (*info != 0) {
+        return;
+    }
 
     // Step 4: QZ
     // perform qz on remaining portion of A and B
     if (ninfinite != n) {
-        dlaqz0(&jobqz, jobvl, jobvr, n, ninfinite + 1, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, work, lwork, 0, info);
+        dlaqz0(&jobqz, compvl ? "V" : "N", compvr ? "V" : "N", n, ninfinite + 1, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, work, lwork, 0, info);
+        if (*info != 0) {
+            return;
+        }
     }
+    else {
+        for (i = 0; i < n; i++) {
+            alphar[i] = A[i * ldA + i];
+            alphai[i] = 0.0;
+            beta[i] = 0.0;
+        }
+    }
+
     // Step 5: Eigenvectors
+    // dtgevc3 normalizes eigenvectors to unit infinity-norm (max(|Re| + |Im|) = 1)
     if (compvl || compvr) {
         dtgevc3(jobvec, 'B', NULL, n, A, ldA, B, ldB, alphar, alphai, beta, vl, ldvl, vr, ldvr, n, &in, work, lwork, info);
-    }
-    if (compvl) {
-        for (i = 0; i < n; i++) {
-            tmp = 0.0;
-            if (alphai[i] != 0) {
-                // complex case
-                for (j = 0; j < n; j++) {
-                    tmp += vl[(i + 0) * ldvl + j] * vl[(i + 0) * ldvl + j];
-                    tmp += vl[(i + 1) * ldvl + j] * vl[(i + 1) * ldvl + j];
-                }
-                tmp = 1.0 / std::sqrt(tmp);
-                for (j = 0; j < n; j++) {
-                    vl[(i + 0) * ldvl + j] *= tmp;
-                    vl[(i + 1) * ldvl + j] *= tmp;
-                }
-                i++;
-            }
-            else if (alphai[i] == 0) {
-                // real case
-                for (j = 0; j < n; j++) {
-                    tmp += vl[i * ldvl + j] * vl[i * ldvl + j];
-                }
-                tmp = 1.0 / std::sqrt(tmp);
-                for (j = 0; j < n; j++) {
-                    vl[i * ldvl + j] *= tmp;
-                }
-            }
+        if (*info != 0) {
+            return;
         }
     }
-    if (compvr) {
-        for (i = 0; i < n; i++) {
-            tmp = 0.0;
-            if (alphai[i] != 0) {
-                // complex case
-                for (j = 0; j < n; j++) {
-                    tmp += vr[(i + 0) * ldvr + j] * vr[(i + 0) * ldvr + j];
-                    tmp += vr[(i + 1) * ldvr + j] * vr[(i + 1) * ldvr + j];
-                }
-                tmp = 1.0 / std::sqrt(tmp);
-                for (j = 0; j < n; j++) {
-                    vr[(i + 0) * ldvr + j] *= tmp;
-                    vr[(i + 1) * ldvr + j] *= tmp;
-                }
-                i++;
-            }
-            else if (alphai[i] == 0) {
-                // real case
-                for (j = 0; j < n; j++) {
-                    tmp += vr[i * ldvr + j] * vr[i * ldvr + j];
-                }
-                tmp = 1.0 / std::sqrt(tmp);
-                for (j = 0; j < n; j++) {
-                    vr[i * ldvr + j] *= tmp;
-                }
-            }
-        }
+
+    // Undo scaling if necessary
+    if (ilascl) {
+        dlascl("G", 0, 0, anrmto, anrm, n, 1, alphar, n, info);
+        dlascl("G", 0, 0, anrmto, anrm, n, 1, alphai, n, info);
     }
+    if (ilbscl) {
+        dlascl("G", 0, 0, bnrmto, bnrm, n, 1, beta, n, info);
+    }
+
     *work = ninfinite;
 }

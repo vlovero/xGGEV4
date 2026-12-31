@@ -46,6 +46,11 @@ target_link_libraries(xggev4 PUBLIC ${CMAKE_Fortran_IMPLICIT_LINK_LIBRARIES})
 # ==============================================================================
 enable_testing()
 
+file(GLOB LAPACK_TEST_SOURCES "tests/lapack/*.f")
+if(LAPACK_TEST_SOURCES)
+    add_library(lapack_eig_test STATIC ${LAPACK_TEST_SOURCES})
+endif()
+
 file(GLOB TEST_SOURCES "tests/*.cpp")
 set(TEST_TARGETS "") # Keep track of the test targets for installation 
 
@@ -55,6 +60,9 @@ foreach(TEST_SRC ${TEST_SOURCES})
     
     # Modern CMake targets handle include directories automatically
     target_link_libraries(${TEST_NAME} PRIVATE xggev4 fmt::fmt)
+    if(TARGET lapack_eig_test)
+        target_link_libraries(${TEST_NAME} PRIVATE lapack_eig_test)
+    endif()
     
     add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME}) 
     list(APPEND TEST_TARGETS ${TEST_NAME}) 

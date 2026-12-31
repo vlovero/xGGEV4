@@ -9,6 +9,7 @@
 extern "C" {
     int openblas_get_num_threads();
     void openblas_set_num_threads_(int *);
+    void dgemm_(const char *transa, const char *transb, const int *m, const int *n, const int *k, const double *alpha, const double *a, const int *lda, const double *b, const int *ldb, const double *beta, double *c, const int *ldc);
     void dggev3_(const char *jobvl, const char *jobvr, const int *n, double *a, const int *lda, double *b, const int *ldb, double *alphar, double *alphai, double *beta, double *vl, const int *ldvl, double *vr, const int *ldvr, double *work, const int *lwork, int *info);
     void dggev_(const char *jobvl, const char *jobvr, const int *n, double *a, const int *lda, double *b, const int *ldb, double *alphar, double *alphai, double *beta, double *vl, const int *ldvl, double *vr, const int *ldvr, double *work, const int *lwork, int *info);
     void dgghd3_(const char *compq, const char *compz, const int *n, const int *ilo, const int *ihi, double *A, const int *ldA, double *B, const int *ldB, double *Q, const int *ldQ, double *Z, const int *ldZ, double *work, const int *lwork, int *info);
@@ -103,6 +104,29 @@ static void generate_random_matrix(double *x, const ptrdiff_t nx, const int seed
     std::uniform_real_distribution<double> dist;
 
     std::generate(x, x + nx, [&]() { return dist(engine); });
+}
+
+static void BM_dgemm(benchmark::State &state)
+{
+    int N = state.range(0);
+    int r = state.range(1);
+    OpenBLASThreadContext __openblas_context(r);
+
+    double alpha = 1.0;
+    double beta = 0.0;
+
+    std::vector<double> A(N * N, 1.0);
+    std::vector<double> C(N * N, 0.0);
+
+    for (auto _ : state) {
+        dgemm_("T", "N", &N, &N, &N, &alpha, A.data(), &N, A.data(), &N, &beta, C.data(), &N);
+
+        benchmark::DoNotOptimize(C.data());
+        benchmark::ClobberMemory();
+    }
+
+    state.SetComplexityN(N);
+    state.counters["FLOPS"] = benchmark::Counter(static_cast<double>(state.iterations()) * (2.0 * N * N * N), benchmark::Counter::kIsRate);
 }
 
 static void BM_dggev3(benchmark::State &state)
@@ -325,12 +349,12 @@ static void BM_dggprp3(benchmark::State &state)
         memcpy(A, A0, n * n * sizeof(double));
         memcpy(B, B0, n * n * sizeof(double));
         // factor B
-        dgeqrf(n, n, B, n, work, work + n, lwork, info);
+        dgeqrf(n, n, B, n, work, work + n, lwork - n, info);
         // apply Q.T to A
-        dormqr("L", "T", n, n, n, B, n, work, A, n, work + n, lwork, info);
+        dormqr("L", "T", n, n, n, B, n, work, A, n, work + n, lwork - n, info);
         // form Q
         memcpy(Q, B, n * n * sizeof(double));
-        dorgqr(n, n, n, Q, n, work, work + n, lwork, info);
+        dorgqr(n, n, n, Q, n, work, work + n, lwork - n, info);
     }
 
     free(A);
@@ -356,11 +380,14 @@ static void BM_dtgevc(benchmark::State &state)
     std::vector<double> alphar(n), alphai(n), beta(n);
     generate_generalized_real_triangular(n, S, P, alphar, alphai, beta);
 
-    std::vector<double> VL{ eye(n) }, VR{ eye(n) };
+    std::vector<double> I0{ eye(n) };
+    std::vector<double> VL(n * n), VR(n * n);
     std::vector<double> work(std::max(1, 6 * n), 0.0);
     int m_out = 0, info = 0;
 
     for (auto _ : state) {
+        memcpy(VL.data(), I0.data(), n * n * sizeof(double));
+        memcpy(VR.data(), I0.data(), n * n * sizeof(double));
         dtgevc_(&side, &howmny, nullptr, &n, S.data(), &n, P.data(), &n, VL.data(), &n, VR.data(), &n, &n, &m_out, work.data(), &info);
     }
 
@@ -380,7 +407,8 @@ static void BM_dtgevc3(benchmark::State &state)
     std::vector<double> alphar(n), alphai(n), beta(n);
     generate_generalized_real_triangular(n, S, P, alphar, alphai, beta);
 
-    std::vector<double> VL{ eye(n) }, VR{ eye(n) };
+    std::vector<double> I0{ eye(n) };
+    std::vector<double> VL(n * n), VR(n * n);
     int m_out = 0, info = 0;
 
     double dummy_work;
@@ -390,6 +418,8 @@ static void BM_dtgevc3(benchmark::State &state)
     std::vector<double> work(lwork, 0.0);
 
     for (auto _ : state) {
+        memcpy(VL.data(), I0.data(), n * n * sizeof(double));
+        memcpy(VR.data(), I0.data(), n * n * sizeof(double));
         dtgevc3(side, howmny, nullptr, n, S.data(), n, P.data(), n, alphar.data(), alphai.data(), beta.data(), VL.data(), n, VR.data(), n, n, &m_out, work.data(), lwork, &info);
     }
 
@@ -409,11 +439,14 @@ static void BM_dtrevc(benchmark::State &state)
     std::vector<double> T(n * n);
     generate_standard_real_triangular(n, T);
 
-    std::vector<double> VL{ eye(n) }, VR{ eye(n) };
+    std::vector<double> I0{ eye(n) };
+    std::vector<double> VL(n * n), VR(n * n);
     std::vector<double> work(std::max(1, 3 * n), 0.0);
     int m_out = 0, info = 0;
 
     for (auto _ : state) {
+        memcpy(VL.data(), I0.data(), n * n * sizeof(double));
+        memcpy(VR.data(), I0.data(), n * n * sizeof(double));
         dtrevc_(&side, &howmny, nullptr, &n, T.data(), &n, VL.data(), &n, VR.data(), &n, &n, &m_out, work.data(), &info);
     }
 
@@ -432,7 +465,8 @@ static void BM_dtrevc3(benchmark::State &state)
     std::vector<double> T(n * n);
     generate_standard_real_triangular(n, T);
 
-    std::vector<double> VL{ eye(n) }, VR{ eye(n) };
+    std::vector<double> I0{ eye(n) };
+    std::vector<double> VL(n * n), VR(n * n);
     int m_out = 0, info = 0;
 
     int lwork_query = -1;
@@ -444,6 +478,8 @@ static void BM_dtrevc3(benchmark::State &state)
     std::vector<double> work(lwork, 0.0);
 
     for (auto _ : state) {
+        memcpy(VL.data(), I0.data(), n * n * sizeof(double));
+        memcpy(VR.data(), I0.data(), n * n * sizeof(double));
         dtrevc3_(&side, &howmny, nullptr, &n, T.data(), &n, VL.data(), &n, VR.data(), &n, &n, &m_out, work.data(), &lwork, &info);
     }
 
@@ -467,7 +503,7 @@ static void apply_args(benchmark::internal::Benchmark *b)
 static void apply_args_evc(benchmark::internal::Benchmark *b)
 {
     constexpr int num_threads[] = { 1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24 };
-    constexpr int sizes[] = { 16000 };
+    constexpr int sizes[] = { 8000 };
     for (const auto num : num_threads) {
         for (const auto size : sizes) {
             b->Args({ size, num });
@@ -479,6 +515,7 @@ static void apply_args_evc(benchmark::internal::Benchmark *b)
 }
 
 
+BENCHMARK(BM_dgemm)->Apply(apply_args_evc);
 BENCHMARK(BM_dggev3)->Apply(apply_args);
 BENCHMARK(BM_dggev4)->Apply(apply_args);
 BENCHMARK(BM_dgghd3)->Apply(apply_args);
