@@ -51,6 +51,8 @@ if(LAPACK_TEST_SOURCES)
     add_library(lapack_eig_test STATIC ${LAPACK_TEST_SOURCES})
 endif()
 
+add_subdirectory(fortran)
+
 file(GLOB TEST_SOURCES "tests/*.cpp")
 set(TEST_TARGETS "") # Keep track of the test targets for installation 
 
